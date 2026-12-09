@@ -298,16 +298,30 @@ class DocumentIndex:
             return []
 
         scored: list[tuple[float, dict[str, Any]]] = []
+        idf = _keyword_idf(rows)
         if mode == "embedding" and embedder is not None and rows[0]["embedding"]:
             q_vec = embedder.encode(question, normalize_embeddings=True).tolist()
+            embed_scores: list[float] = []
+            keyword_scores: list[float] = []
+            hits: list[dict[str, Any]] = []
             for row in rows:
                 blob = row["embedding"]
                 if not blob:
                     continue
-                score = _cosine(q_vec, _unpack_embedding(blob))
-                scored.append((score, {"source_file": row["source_file"], "text": row["chunk_text"]}))
+                embed_scores.append(_cosine(q_vec, _unpack_embedding(blob)))
+                keyword_scores.append(self._keyword_score(question, row["chunk_text"], idf))
+                hits.append({"source_file": row["source_file"], "text": row["chunk_text"]})
+            if hits:
+                max_embed = max(embed_scores) or 1.0
+                max_keyword = max(keyword_scores) or 1.0
+                for embed_score, keyword_score, hit in zip(
+                    embed_scores, keyword_scores, hits, strict=True
+                ):
+                    combined = (0.5 * (embed_score / max_embed)) + (
+                        0.5 * (keyword_score / max_keyword)
+                    )
+                    scored.append((combined, hit))
         else:
-            idf = _keyword_idf(rows)
             for row in rows:
                 score = self._keyword_score(question, row["chunk_text"], idf)
                 scored.append((score, {"source_file": row["source_file"], "text": row["chunk_text"]}))
