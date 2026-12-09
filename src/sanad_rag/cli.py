@@ -35,6 +35,11 @@ def main(argv: list[str] | None = None) -> None:
     p_eval = sub.add_parser("eval", help="تشغيل أسئلة eval/questions.json")
     p_eval.add_argument("--db", type=str, default=None)
 
+    p_serve = sub.add_parser("serve", help="واجهة ويب محلية لطرح الأسئلة")
+    p_serve.add_argument("--host", type=str, default="127.0.0.1")
+    p_serve.add_argument("--port", type=int, default=4317)
+    p_serve.add_argument("--db", type=str, default=None)
+
     args = parser.parse_args(argv)
 
     if args.command == "index":
@@ -79,6 +84,13 @@ def main(argv: list[str] | None = None) -> None:
                     f"    متوقع: {row['expected_file']} | حصلت: {row['got_file']}"
                 )
         sys.exit(0 if report["correct"] == report["total"] else 1)
+
+    if args.command == "serve":
+        from sanad_rag.web import serve
+
+        db_path = default_db_path() if args.db is None else Path(args.db)
+        serve(host=args.host, port=args.port, db_path=db_path)
+        return
 
 
 if __name__ == "__main__":
