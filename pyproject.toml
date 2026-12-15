@@ -4,13 +4,19 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sanad-rag"
-version = "0.1.0"
+version = "0.3.0"
 description = "سند — استرجاع إجابات عربية من ملفات محلية"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "sentence-transformers>=2.2.0",
-    "numpy>=1.24.0",
+    "haystack-ai>=2.0.0",
+    "pgvector-haystack>=3.0.0",
+    "sentence-transformers-haystack>=0.0.3",
+    "ollama-haystack>=0.0.7",
+    "fastapi>=0.110.0",
+    "uvicorn[standard]>=0.27.0",
+    "psycopg[binary]>=3.1.0",
+    "python-dotenv>=1.0.0",
 ]
 
 [project.scripts]

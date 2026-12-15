@@ -4,92 +4,124 @@ import argparse
 import sys
 from pathlib import Path
 
-from sanad_rag.index import DocumentIndex, default_db_path, default_docs_dir, format_answer, run_eval
+from sanad_rag.db import check_connection, has_index_data
+from sanad_rag.storage import init_storage
+from sanad_rag.index import (
+    ask,
+    build_index,
+    default_docs_dir,
+    format_answer,
+    resolve_database_url,
+    run_eval,
+)
+from sanad_rag.messages import NO_MATCH_MESSAGE
+from sanad_rag.query import NoMatchError
 
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         prog="sanad-rag",
-        description="سند — فهرسة ملفات عربية والإجابة بمقتطف مع المصدر",
+        description="Sanad — Arabic local RAG over document files",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_index = sub.add_parser("index", help="فهرسة ملفات data/docs في SQLite")
+    p_init = sub.add_parser("init-db", help="Enable pgvector and create the Haystack document table")
+    p_init.add_argument(
+        "--database-url",
+        type=str,
+        default=None,
+        help="Override DATABASE_URL from .env",
+    )
+
+    p_index = sub.add_parser("index", help="Index files from data/docs into PostgreSQL (pgvector)")
     p_index.add_argument(
         "--docs",
         type=str,
         default=None,
-        help="مسار مجلد المستندات (افتراضي: data/docs)",
+        help="Documents folder (default: data/docs)",
     )
     p_index.add_argument(
-        "--db",
+        "--database-url",
         type=str,
         default=None,
-        help="مسار قاعدة الفهرس (افتراضي: data/index.sqlite3)",
     )
 
-    p_ask = sub.add_parser("ask", help="طرح سؤال والحصول على مقطع مع اسم الملف")
-    p_ask.add_argument("question", type=str, help="السؤال بالعربية")
-    p_ask.add_argument("--db", type=str, default=None)
+    p_ask = sub.add_parser("ask", help="Ask a question; print generated answer and source file")
+    p_ask.add_argument("question", type=str)
+    p_ask.add_argument("--database-url", type=str, default=None)
 
-    p_eval = sub.add_parser("eval", help="تشغيل أسئلة eval/questions.json")
-    p_eval.add_argument("--db", type=str, default=None)
+    p_eval = sub.add_parser("eval", help="Run eval/questions.json (retrieval + score gate)")
+    p_eval.add_argument("--database-url", type=str, default=None)
 
-    p_serve = sub.add_parser("serve", help="واجهة ويب محلية لطرح الأسئلة")
+    p_serve = sub.add_parser("serve", help="Run FastAPI (uvicorn)")
     p_serve.add_argument("--host", type=str, default="127.0.0.1")
-    p_serve.add_argument("--port", type=int, default=4317)
-    p_serve.add_argument("--db", type=str, default=None)
+    p_serve.add_argument("--port", type=int, default=8000)
 
     args = parser.parse_args(argv)
 
+    if args.command == "init-db":
+        url = resolve_database_url(args.database_url)
+        backend = init_storage(url, recreate_table=True)
+        ok = check_connection(url)
+        if not ok:
+            print("Schema applied but connection check failed.", file=sys.stderr)
+            sys.exit(1)
+        print(f"Database schema is ready (Laragon PostgreSQL, backend: {backend}).")
+        return
+
     if args.command == "index":
         docs_dir = default_docs_dir() if args.docs is None else Path(args.docs)
-        db_path = default_db_path() if args.db is None else Path(args.db)
-        index = DocumentIndex(db_path=db_path)
-        stats = index.build(docs_dir=docs_dir)
-        mode = stats["mode"]
-        mode_ar = "تضمين" if mode == "embedding" else "مطابقة كلمات"
+        url = resolve_database_url(args.database_url)
+        stats = build_index(docs_dir=docs_dir, database_url=url)
         print(
-            f"تمت الفهرسة: {stats['files']} ملف، {stats['chunks']} مقطع. وضع البحث: {mode_ar}."
+            f"Indexed {stats['files']} file(s), {stats['chunks']} chunk(s). "
+            f"Mode: {stats['mode']}."
         )
         return
 
-    db_path = default_db_path() if args.db is None else Path(args.db)
+    db_url = resolve_database_url(getattr(args, "database_url", None))
 
     if args.command == "ask":
-        index = DocumentIndex(db_path=db_path)
-        if not db_path.is_file():
-            print("لم يُعثر على فهرس. شغّل: python -m sanad_rag index", file=sys.stderr)
+        if not has_index_data(db_url):
+            print("No index data. Run: python -m sanad_rag index", file=sys.stderr)
             sys.exit(1)
-        hits = index.search(args.question, top_k=1)
-        if not hits:
-            print("لم أجد مقطعاً مطابقاً.")
+        try:
+            result = ask(args.question, database_url=db_url)
+        except NoMatchError:
+            print(NO_MATCH_MESSAGE)
             sys.exit(1)
-        print(format_answer(hits[0]))
+        except Exception as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(1)
+        print(format_answer(result))
         return
 
     if args.command == "eval":
-        if not db_path.is_file():
-            print("لم يُعثر على فهرس. شغّل: python -m sanad_rag index", file=sys.stderr)
+        if not has_index_data(db_url):
+            print("No index data. Run: python -m sanad_rag index", file=sys.stderr)
             sys.exit(1)
-        report = run_eval(db_path=db_path)
+        report = run_eval(database_url=db_url)
         pct = report["accuracy"] * 100
         print(
-            f"النتيجة: {report['correct']}/{report['total']} ({pct:.0f}%) من الأسئلة رجعت الملف المتوقع."
+            f"Result: {report['correct']}/{report['total']} ({pct:.0f}%) "
+            "questions passed all checks."
         )
         for row in report["results"]:
             if not row["correct"]:
-                print(
-                    f"  ✗ {row['question']}\n"
-                    f"    متوقع: {row['expected_file']} | حصلت: {row['got_file']}"
-                )
+                detail = row.get("detail", "")
+                suffix = f" ({detail})" if detail else ""
+                print(f"  ✗ {row['question']}{suffix}")
         sys.exit(0 if report["correct"] == report["total"] else 1)
 
     if args.command == "serve":
-        from sanad_rag.web import serve
+        import uvicorn
 
-        db_path = default_db_path() if args.db is None else Path(args.db)
-        serve(host=args.host, port=args.port, db_path=db_path)
+        uvicorn.run(
+            "sanad_rag.api:app",
+            host=args.host,
+            port=args.port,
+            reload=False,
+        )
         return
 
 

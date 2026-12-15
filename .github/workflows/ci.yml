@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: sanad_rag_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/sanad_rag_test
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/sanad_rag_test
+      HAYSTACK_TELEMETRY_ENABLED: "false"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install backend
+        run: pip install -e .
+
+      - name: Init database
+        run: python -m sanad_rag init-db
+
+      - name: Index documents
+        run: python -m sanad_rag index
+
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Eval accuracy
+        run: python -m sanad_rag eval

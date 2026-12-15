@@ -1,3 +1,5 @@
 """سند — استرجاع محلي من ملفات عربية."""
 
-__version__ = "0.1.0"
+from sanad_rag.version import get_version
+
+__version__ = get_version()
